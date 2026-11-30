@@ -1,4 +1,4 @@
-import { bench, describe, vi } from "vitest";
+import { describe, test, vi } from "vitest";
 import assert from "node:assert/strict";
 import { appendFileSync, mkdirSync } from "node:fs";
 import { dirname } from "node:path";
@@ -338,66 +338,69 @@ describe("presentation snapshot scaling benchmark", () => {
     const statementCounts: number[] = [];
     let invocation = 0;
     let fixtureMix: Awaited<ReturnType<typeof prepareDataset>> | null = null;
-    bench(
-      `${dimensions.participants}-participants/${dimensions.submissionsPerParticipant}-submissions-each`,
-      async () => {
-        await ensureInitialized();
-        assert.ok(testDb && logger && aggregatePresentation);
-        fixtureMix ??= await prepareDataset(dimensions);
-        await resetPresentationSide();
-        invocation += 1;
-        const operationId = `snapshot-scale-${dimensions.participants}-${dimensions.submissionsPerParticipant}-${invocation}`;
-        logger.reset();
-        const startedAt = performance.now();
-        const snapshot = await aggregatePresentation(operationId, "aggregate");
-        const elapsedMs = performance.now() - startedAt;
-        const sqlStatements = logger.count();
-        assert.ok(snapshot !== null && typeof snapshot === "object");
-        assert.ok(sqlStatements > 0, "Aggregation must execute SQL statements");
+    const benchmarkName = `${dimensions.participants}-participants/${dimensions.submissionsPerParticipant}-submissions-each`;
+    test(benchmarkName, async ({ bench }) => {
+      await bench(
+        benchmarkName,
+        {
+          time: 0,
+          iterations: WARMUP_SAMPLES + samples,
+          warmupIterations: 0,
+          warmupTime: 0,
+        },
+        async () => {
+          await ensureInitialized();
+          assert.ok(testDb && logger && aggregatePresentation);
+          fixtureMix ??= await prepareDataset(dimensions);
+          await resetPresentationSide();
+          invocation += 1;
+          const operationId = `snapshot-scale-${dimensions.participants}-${dimensions.submissionsPerParticipant}-${invocation}`;
+          logger.reset();
+          const startedAt = performance.now();
+          const snapshot = await aggregatePresentation(operationId, "aggregate");
+          const elapsedMs = performance.now() - startedAt;
+          const sqlStatements = logger.count();
+          assert.ok(snapshot !== null && typeof snapshot === "object");
+          assert.ok(sqlStatements > 0, "Aggregation must execute SQL statements");
 
-        const result = snapshot as { snapshotRevision?: unknown; questionCount?: unknown };
-        assert.ok(typeof result.snapshotRevision === "number" && result.snapshotRevision > 0);
-        assert.equal(result.questionCount, QUESTION_IDS.length);
-        await assertSnapshotContent(dimensions);
-        if (invocation <= WARMUP_SAMPLES) return;
+          const result = snapshot as { snapshotRevision?: unknown; questionCount?: unknown };
+          assert.ok(typeof result.snapshotRevision === "number" && result.snapshotRevision > 0);
+          assert.equal(result.questionCount, QUESTION_IDS.length);
+          await assertSnapshotContent(dimensions);
+          if (invocation <= WARMUP_SAMPLES) return;
 
-        durations.push(elapsedMs);
-        statementCounts.push(sqlStatements);
-        if (durations.length === samples) {
-          emitResult({
-            benchmark: "presentation-snapshot-scaling-local",
-            algorithm: "current presentation repository aggregation",
-            dataset: {
-              participants: dimensions.participants,
-              submissionsPerParticipant: dimensions.submissionsPerParticipant,
-              ...fixtureMix,
-            },
-            sampleCount: durations.length,
-            warmupSamples: WARMUP_SAMPLES,
-            totalAggregateTimeMs: {
-              p50: percentile(durations, 50),
-              p95: percentile(durations, 95),
-            },
-            sqlStatements: {
-              mean: mean(statementCounts),
-              p50: percentile(statementCounts, 50),
-              p95: percentile(statementCounts, 95),
-            },
-            timingScope:
-              "warm repository aggregation over a local file-backed SQLite fixture; remote Turso RTT and user-perceived waiting are not measured",
-            stateScope:
-              "every warmup and measured aggregation starts from the same presentation-side state; seeded source data is reused",
-            sqlMetricScope:
-              "count-only Drizzle statements; SQL text and bound values are not emitted",
-          });
-        }
-      },
-      {
-        time: 0,
-        iterations: WARMUP_SAMPLES + samples,
-        warmupIterations: 0,
-        warmupTime: 0,
-      },
-    );
+          durations.push(elapsedMs);
+          statementCounts.push(sqlStatements);
+          if (durations.length === samples) {
+            emitResult({
+              benchmark: "presentation-snapshot-scaling-local",
+              algorithm: "current presentation repository aggregation",
+              dataset: {
+                participants: dimensions.participants,
+                submissionsPerParticipant: dimensions.submissionsPerParticipant,
+                ...fixtureMix,
+              },
+              sampleCount: durations.length,
+              warmupSamples: WARMUP_SAMPLES,
+              totalAggregateTimeMs: {
+                p50: percentile(durations, 50),
+                p95: percentile(durations, 95),
+              },
+              sqlStatements: {
+                mean: mean(statementCounts),
+                p50: percentile(statementCounts, 50),
+                p95: percentile(statementCounts, 95),
+              },
+              timingScope:
+                "warm repository aggregation over a local file-backed SQLite fixture; remote Turso RTT and user-perceived waiting are not measured",
+              stateScope:
+                "every warmup and measured aggregation starts from the same presentation-side state; seeded source data is reused",
+              sqlMetricScope:
+                "count-only Drizzle statements; SQL text and bound values are not emitted",
+            });
+          }
+        },
+      ).run();
+    });
   }
 });

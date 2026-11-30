@@ -1,4 +1,4 @@
-import { bench, describe, vi } from "vitest";
+import { describe, test, vi } from "vitest";
 import assert from "node:assert/strict";
 import { eq } from "drizzle-orm";
 import { appendFileSync, mkdirSync } from "node:fs";
@@ -414,115 +414,118 @@ describe("presentation repository latency benchmark", () => {
       let unavailableReported = false;
       let unavailableRuns = 0;
 
-      bench(
-        `${variant}/${scenario.action}`,
-        async () => {
-          await ensureInitialized();
-          assert.ok(repository, "Presentation repository was not initialized");
-          if (repository[variant] === undefined) {
-            assert.equal(variant, "operatePresentationControls");
-            unavailableRuns += 1;
-            if (!unavailableReported) {
+      const benchmarkName = `${variant}/${scenario.action}`;
+      test(benchmarkName, async ({ bench }) => {
+        await bench(
+          benchmarkName,
+          {
+            time: 0,
+            iterations: 40,
+            warmupIterations: 0,
+            warmupTime: 0,
+          },
+          async () => {
+            await ensureInitialized();
+            assert.ok(repository, "Presentation repository was not initialized");
+            if (repository[variant] === undefined) {
+              assert.equal(variant, "operatePresentationControls");
+              unavailableRuns += 1;
+              if (!unavailableReported) {
+                emitResult({
+                  benchmark: "presentation-latency",
+                  variant,
+                  available: false,
+                  action: scenario.action,
+                  samples: 0,
+                });
+                unavailableReported = true;
+              }
+              return;
+            }
+            // Reset and fixture work are outside the measured operation.
+            await resetFixture();
+            const aggregateOperationId = `${operationId}-${variant}-aggregate-${++sampleSequence}`;
+            const aggregateResult = await runOperation(variant, aggregateOperationId, "aggregate");
+            assert.ok(
+              aggregateResult !== null &&
+                typeof aggregateResult === "object" &&
+                "snapshotRevision" in aggregateResult &&
+                typeof aggregateResult.snapshotRevision === "number" &&
+                aggregateResult.snapshotRevision > 0,
+              "Each scenario must prepare a unique aggregate presentation snapshot",
+            );
+            const replayBaseline = await scenario.before(variant, operationId);
+            assert.ok(logger, "Drizzle SQL logger must be initialized");
+            logger.reset();
+
+            const startedAt = performance.now();
+            const result = await runOperation(variant, operationId, action);
+            const duration = performance.now() - startedAt;
+            const sqlStatements = logger.count();
+            assert.ok(
+              result !== null && typeof result === "object",
+              "Operation must return a result",
+            );
+            const actionResult = result as Record<string, unknown>;
+            if (scenario.action === "replay") {
+              assert.deepEqual(
+                actionResult,
+                replayBaseline,
+                "Replay must return the original operation result",
+              );
+            } else {
+              const expected =
+                scenario.action === "start"
+                  ? { state: "opening", questionIndex: 0, projectionHidden: false }
+                  : scenario.action === "advance"
+                    ? { state: "question", questionIndex: 0, projectionHidden: false }
+                    : scenario.action === "previous"
+                      ? { state: "question", questionIndex: 0, projectionHidden: false }
+                      : scenario.action === "hide"
+                        ? { state: "opening", questionIndex: 0, projectionHidden: true }
+                        : { state: "opening", questionIndex: 0, projectionHidden: false };
+              assert.equal(actionResult.state, expected.state);
+              assert.equal(actionResult.questionIndex, expected.questionIndex);
+              assert.equal(actionResult.projectionHidden, expected.projectionHidden);
+            }
+            const [persistedSession] = await testDb!.db
+              .select({
+                state: schema.presentationSessions.state,
+                questionIndex: schema.presentationSessions.questionIndex,
+                projectionHidden: schema.presentationSessions.projectionHidden,
+              })
+              .from(schema.presentationSessions)
+              .where(eq(schema.presentationSessions.id, 1));
+            assert.ok(persistedSession, "Presentation session must persist after the action");
+            assert.equal(persistedSession.state, actionResult.state);
+            assert.equal(persistedSession.questionIndex, actionResult.questionIndex);
+            assert.equal(persistedSession.projectionHidden, actionResult.projectionHidden);
+            assert.ok(sqlStatements > 0, "Operation must execute logged Drizzle SQL statements");
+            durations.push(duration);
+            statementCounts.push(sqlStatements);
+            if (durations.length === 40) {
               emitResult({
                 benchmark: "presentation-latency",
                 variant,
-                available: false,
+                available: true,
                 action: scenario.action,
-                samples: 0,
+                cacheState: "warm steady-state; migration and first-use startup excluded",
+                stateTransitionsBeforeMeasurement: scenario.stateTransitions,
+                requiredReads: scenario.requiredReads,
+                samples: durations.length,
+                sqlStatementsPerOperation: roundedMean(statementCounts),
+                durationMs: {
+                  p50: percentile(durations, 50),
+                  p95: percentile(durations, 95),
+                },
+                vitestRunnerMetricValid: false,
+                vitestRunnerMetricReason:
+                  "Vitest task timing includes fixture reset and state preparation; use durationMs only.",
               });
-              unavailableReported = true;
             }
-            return;
-          }
-          // Reset and fixture work are outside the measured operation.
-          await resetFixture();
-          const aggregateOperationId = `${operationId}-${variant}-aggregate-${++sampleSequence}`;
-          const aggregateResult = await runOperation(variant, aggregateOperationId, "aggregate");
-          assert.ok(
-            aggregateResult !== null &&
-              typeof aggregateResult === "object" &&
-              "snapshotRevision" in aggregateResult &&
-              typeof aggregateResult.snapshotRevision === "number" &&
-              aggregateResult.snapshotRevision > 0,
-            "Each scenario must prepare a unique aggregate presentation snapshot",
-          );
-          const replayBaseline = await scenario.before(variant, operationId);
-          assert.ok(logger, "Drizzle SQL logger must be initialized");
-          logger.reset();
-
-          const startedAt = performance.now();
-          const result = await runOperation(variant, operationId, action);
-          const duration = performance.now() - startedAt;
-          const sqlStatements = logger.count();
-          assert.ok(
-            result !== null && typeof result === "object",
-            "Operation must return a result",
-          );
-          const actionResult = result as Record<string, unknown>;
-          if (scenario.action === "replay") {
-            assert.deepEqual(
-              actionResult,
-              replayBaseline,
-              "Replay must return the original operation result",
-            );
-          } else {
-            const expected =
-              scenario.action === "start"
-                ? { state: "opening", questionIndex: 0, projectionHidden: false }
-                : scenario.action === "advance"
-                  ? { state: "question", questionIndex: 0, projectionHidden: false }
-                  : scenario.action === "previous"
-                    ? { state: "question", questionIndex: 0, projectionHidden: false }
-                    : scenario.action === "hide"
-                      ? { state: "opening", questionIndex: 0, projectionHidden: true }
-                      : { state: "opening", questionIndex: 0, projectionHidden: false };
-            assert.equal(actionResult.state, expected.state);
-            assert.equal(actionResult.questionIndex, expected.questionIndex);
-            assert.equal(actionResult.projectionHidden, expected.projectionHidden);
-          }
-          const [persistedSession] = await testDb!.db
-            .select({
-              state: schema.presentationSessions.state,
-              questionIndex: schema.presentationSessions.questionIndex,
-              projectionHidden: schema.presentationSessions.projectionHidden,
-            })
-            .from(schema.presentationSessions)
-            .where(eq(schema.presentationSessions.id, 1));
-          assert.ok(persistedSession, "Presentation session must persist after the action");
-          assert.equal(persistedSession.state, actionResult.state);
-          assert.equal(persistedSession.questionIndex, actionResult.questionIndex);
-          assert.equal(persistedSession.projectionHidden, actionResult.projectionHidden);
-          assert.ok(sqlStatements > 0, "Operation must execute logged Drizzle SQL statements");
-          durations.push(duration);
-          statementCounts.push(sqlStatements);
-          if (durations.length === 40) {
-            emitResult({
-              benchmark: "presentation-latency",
-              variant,
-              available: true,
-              action: scenario.action,
-              cacheState: "warm steady-state; migration and first-use startup excluded",
-              stateTransitionsBeforeMeasurement: scenario.stateTransitions,
-              requiredReads: scenario.requiredReads,
-              samples: durations.length,
-              sqlStatementsPerOperation: roundedMean(statementCounts),
-              durationMs: {
-                p50: percentile(durations, 50),
-                p95: percentile(durations, 95),
-              },
-              vitestRunnerMetricValid: false,
-              vitestRunnerMetricReason:
-                "Vitest task timing includes fixture reset and state preparation; use durationMs only.",
-            });
-          }
-        },
-        {
-          time: 0,
-          iterations: 40,
-          warmupIterations: 0,
-          warmupTime: 0,
-        },
-      );
+          },
+        ).run();
+      });
     }
   }
 
@@ -540,87 +543,93 @@ describe("presentation repository latency benchmark", () => {
     for (const variant of ["repository", "route-handler"] as const) {
       const durations: number[] = [];
       const statementCounts: number[] = [];
-      bench(
-        `getPublicPresentation/${stage}/${variant}`,
-        async () => {
-          await ensureInitialized();
-          await preparePublicStage(stage);
-          assert.ok(logger, "Drizzle SQL logger must be initialized");
-          logger.reset();
+      const benchmarkName = `getPublicPresentation/${stage}/${variant}`;
+      test(benchmarkName, async ({ bench }) => {
+        await bench(
+          benchmarkName,
+          {
+            time: 0,
+            iterations: 40,
+            warmupIterations: 0,
+            warmupTime: 0,
+          },
+          async () => {
+            await ensureInitialized();
+            await preparePublicStage(stage);
+            assert.ok(logger, "Drizzle SQL logger must be initialized");
+            logger.reset();
 
-          const startedAt = performance.now();
-          const result = await runPublicProjection(variant);
-          const duration = performance.now() - startedAt;
-          const sqlStatements = logger.count();
-          if (variant === "repository") assertPublicProjection(stage, result);
-          else await assertPublicRouteResponse(stage, result as Response);
-          assert.ok(sqlStatements > 0, "Projection must execute logged Drizzle SQL statements");
-          durations.push(duration);
-          statementCounts.push(sqlStatements);
-          if (durations.length === 40) {
-            emitResult({
-              benchmark: "presentation-latency",
-              variant,
-              available: true,
-              operation: "getPublicPresentation",
-              stage,
-              samples: durations.length,
-              sqlStatementsPerOperation: roundedMean(statementCounts),
-              durationMs: {
-                p50: percentile(durations, 50),
-                p95: percentile(durations, 95),
-              },
-              timingScope: "local in-process SQLite fixture; route-handler excludes wire HTTP",
-              sqlMetricScope: "aggregate Drizzle statement count; not network roundtrips",
-            });
-          }
-        },
-        {
-          time: 0,
-          iterations: 40,
-          warmupIterations: 0,
-          warmupTime: 0,
-        },
-      );
+            const startedAt = performance.now();
+            const result = await runPublicProjection(variant);
+            const duration = performance.now() - startedAt;
+            const sqlStatements = logger.count();
+            if (variant === "repository") assertPublicProjection(stage, result);
+            else await assertPublicRouteResponse(stage, result as Response);
+            assert.ok(sqlStatements > 0, "Projection must execute logged Drizzle SQL statements");
+            durations.push(duration);
+            statementCounts.push(sqlStatements);
+            if (durations.length === 40) {
+              emitResult({
+                benchmark: "presentation-latency",
+                variant,
+                available: true,
+                operation: "getPublicPresentation",
+                stage,
+                samples: durations.length,
+                sqlStatementsPerOperation: roundedMean(statementCounts),
+                durationMs: {
+                  p50: percentile(durations, 50),
+                  p95: percentile(durations, 95),
+                },
+                timingScope: "local in-process SQLite fixture; route-handler excludes wire HTTP",
+                sqlMetricScope: "aggregate Drizzle statement count; not network roundtrips",
+              });
+            }
+          },
+        ).run();
+      });
     }
   }
 
-  bench(
-    "getAdminPresentationDeck/serialized-payload",
-    async () => {
-      await ensureInitialized();
-      // This shared fixture has 2 questions and all 3 podium ranks, yielding
-      // opening + 4 question/answer + podium preview + 3 ranks + finished = 10 slides.
-      await preparePublicStage("finished");
-      assert.ok(repository, "Presentation repository was not initialized");
-      const getDeck = repository.getAdminPresentationDeck as (() => Promise<unknown>) | undefined;
-      if (typeof getDeck !== "function") throw new Error("getAdminPresentationDeck must exist");
-      const deck = await getDeck();
-      assert.ok(deck !== null && typeof deck === "object");
-      assert.ok("slides" in deck && Array.isArray(deck.slides));
-      assert.ok("questionCount" in deck && typeof deck.questionCount === "number");
-      const serialized = JSON.stringify(deck);
-      const uncompressedBytes = Buffer.byteLength(serialized, "utf8");
-      const gzipBytes = gzipSync(Buffer.from(serialized, "utf8")).byteLength;
-      assert.equal(deck.questionCount, 2);
-      assert.equal(deck.slides.length, 10);
-      emitResult({
-        benchmark: "presentation-deck-payload",
-        fixture: "local file-backed SQLite; 2 questions; 3 participant ranks",
-        questionCount: deck.questionCount,
-        slideCount: deck.slides.length,
-        serializationBytes: {
-          utf8Uncompressed: uncompressedBytes,
-          gzip: gzipBytes,
-        },
-        timingScope: "serialization size only; excludes HTTP, wire headers, and browser rendering",
-      });
-    },
-    {
-      time: 0,
-      iterations: 1,
-      warmupIterations: 0,
-      warmupTime: 0,
-    },
-  );
+  test("getAdminPresentationDeck/serialized-payload", async ({ bench }) => {
+    await bench(
+      "getAdminPresentationDeck/serialized-payload",
+      {
+        time: 0,
+        iterations: 1,
+        warmupIterations: 0,
+        warmupTime: 0,
+      },
+      async () => {
+        await ensureInitialized();
+        // This shared fixture has 2 questions and all 3 podium ranks, yielding
+        // opening + 4 question/answer + podium preview + 3 ranks + finished = 10 slides.
+        await preparePublicStage("finished");
+        assert.ok(repository, "Presentation repository was not initialized");
+        const getDeck = repository.getAdminPresentationDeck as (() => Promise<unknown>) | undefined;
+        if (typeof getDeck !== "function") throw new Error("getAdminPresentationDeck must exist");
+        const deck = await getDeck();
+        assert.ok(deck !== null && typeof deck === "object");
+        assert.ok("slides" in deck && Array.isArray(deck.slides));
+        assert.ok("questionCount" in deck && typeof deck.questionCount === "number");
+        const serialized = JSON.stringify(deck);
+        const uncompressedBytes = Buffer.byteLength(serialized, "utf8");
+        const gzipBytes = gzipSync(Buffer.from(serialized, "utf8")).byteLength;
+        assert.equal(deck.questionCount, 2);
+        assert.equal(deck.slides.length, 10);
+        emitResult({
+          benchmark: "presentation-deck-payload",
+          fixture: "local file-backed SQLite; 2 questions; 3 participant ranks",
+          questionCount: deck.questionCount,
+          slideCount: deck.slides.length,
+          serializationBytes: {
+            utf8Uncompressed: uncompressedBytes,
+            gzip: gzipBytes,
+          },
+          timingScope:
+            "serialization size only; excludes HTTP, wire headers, and browser rendering",
+        });
+      },
+    ).run();
+  });
 });
