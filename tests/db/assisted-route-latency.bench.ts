@@ -206,66 +206,62 @@ describe("assisted participant status local SQLite latency benchmark", () => {
     const statementCounts: number[] = [];
     let invocation = 0;
     test(scenario.name, async ({ bench }) => {
-      await bench(
-        scenario.name,
-        {
-          time: 0,
-          iterations: WARMUP_SAMPLES + MEASURED_SAMPLES,
-          warmupIterations: 0,
-          warmupTime: 0,
-        },
-        async () => {
-          await ensureInitialized();
-          assert.ok(logger && handler);
-          logger.reset();
-          invocation += 1;
-          const cookie =
-            scenario.participantId === undefined ? undefined : cookies.get(scenario.participantId);
-          const request = new Request(URL, {
-            headers: cookie ? { cookie } : undefined,
-          });
-          const startedAt = performance.now();
-          const response = await handler(request);
-          const elapsedMs = performance.now() - startedAt;
-          const sqlStatements = logger.count();
-          assert.equal(response.status, scenario.status, `${scenario.name} status contract`);
-          assert.equal(
-            response.headers.get("Cache-Control"),
-            "private, no-store",
-            `${scenario.name} must not be cached`,
-          );
-          assert.deepEqual(await response.json(), scenario.body, `${scenario.name} body contract`);
-          if (scenario.status === 200) {
-            assert.ok(sqlStatements > 0, `${scenario.name} must execute SQL`);
-          } else {
-            assert.equal(sqlStatements, 0, "Unauthenticated requests must fail before SQL access");
-          }
-          if (invocation <= WARMUP_SAMPLES) return;
+      await bench(scenario.name, async () => {
+        await ensureInitialized();
+        assert.ok(logger && handler);
+        logger.reset();
+        invocation += 1;
+        const cookie =
+          scenario.participantId === undefined ? undefined : cookies.get(scenario.participantId);
+        const request = new Request(URL, {
+          headers: cookie ? { cookie } : undefined,
+        });
+        const startedAt = performance.now();
+        const response = await handler(request);
+        const elapsedMs = performance.now() - startedAt;
+        const sqlStatements = logger.count();
+        assert.equal(response.status, scenario.status, `${scenario.name} status contract`);
+        assert.equal(
+          response.headers.get("Cache-Control"),
+          "private, no-store",
+          `${scenario.name} must not be cached`,
+        );
+        assert.deepEqual(await response.json(), scenario.body, `${scenario.name} body contract`);
+        if (scenario.status === 200) {
+          assert.ok(sqlStatements > 0, `${scenario.name} must execute SQL`);
+        } else {
+          assert.equal(sqlStatements, 0, "Unauthenticated requests must fail before SQL access");
+        }
+        if (invocation <= WARMUP_SAMPLES) return;
 
-          durations.push(elapsedMs);
-          statementCounts.push(sqlStatements);
-          if (durations.length === MEASURED_SAMPLES) {
-            emitResult({
-              benchmark: "assisted-route-latency-local",
-              scenario: scenario.name,
-              samples: MEASURED_SAMPLES,
-              warmupSamples: WARMUP_SAMPLES,
-              durationMs: {
-                p50: percentile(durations, 50),
-                p95: percentile(durations, 95),
-              },
-              sqlStatements: {
-                p50: percentile(statementCounts, 50),
-                p95: percentile(statementCounts, 95),
-              },
-              timingScope:
-                "warm in-process GET handler over a migration-backed local file SQLite fixture; not remote RTT or same-snapshot proof",
-              sqlMetricScope:
-                "count-only Drizzle statements; SQL text and bound values are never emitted",
-            });
-          }
-        },
-      ).run();
+        durations.push(elapsedMs);
+        statementCounts.push(sqlStatements);
+        if (durations.length === MEASURED_SAMPLES) {
+          emitResult({
+            benchmark: "assisted-route-latency-local",
+            scenario: scenario.name,
+            samples: MEASURED_SAMPLES,
+            warmupSamples: WARMUP_SAMPLES,
+            durationMs: {
+              p50: percentile(durations, 50),
+              p95: percentile(durations, 95),
+            },
+            sqlStatements: {
+              p50: percentile(statementCounts, 50),
+              p95: percentile(statementCounts, 95),
+            },
+            timingScope:
+              "warm in-process GET handler over a migration-backed local file SQLite fixture; not remote RTT or same-snapshot proof",
+            sqlMetricScope:
+              "count-only Drizzle statements; SQL text and bound values are never emitted",
+          });
+        }
+      }).run({
+        time: 0,
+        iterations: WARMUP_SAMPLES + MEASURED_SAMPLES,
+        warmupIterations: 0,
+        warmupTime: 0,
+      });
     });
   }
 });

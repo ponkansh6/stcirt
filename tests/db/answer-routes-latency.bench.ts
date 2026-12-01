@@ -764,67 +764,63 @@ describe("answer route local SQLite latency benchmark", () => {
     const statementCounts: number[] = [];
     let invocation = 0;
     test(scenario.name, async ({ bench }) => {
-      await bench(
-        scenario.name,
-        {
-          time: 0,
-          iterations: WARMUP_SAMPLES + MEASURED_SAMPLES,
-          warmupIterations: 0,
-          warmupTime: 0,
-        },
-        async () => {
-          await ensureInitialized();
-          assert.ok(testDb && logger && handlers);
-          if (scenario.visible !== undefined) {
-            await testDb.db
-              .update(schema.participantResultSettings)
-              .set({ visible: scenario.visible })
-              .where(eq(schema.participantResultSettings.id, 1));
-          }
-          logger.reset();
-          invocation += 1;
-          const request = new Request(scenario.url, {
-            headers: { cookie: cookieHeaders[scenario.session ?? "savedOwner"] },
-          });
-          const startedAt = performance.now();
-          const response = await handlers[scenario.handler](request);
-          const elapsedMs = performance.now() - startedAt;
-          const sqlStatements = logger.count();
-          const body = await response.json();
-          assertScenarioResponse(scenario, response, body);
-          assert.ok(sqlStatements > 0, `${scenario.name} must execute SQL`);
-          if (invocation <= WARMUP_SAMPLES) return;
+      await bench(scenario.name, async () => {
+        await ensureInitialized();
+        assert.ok(testDb && logger && handlers);
+        if (scenario.visible !== undefined) {
+          await testDb.db
+            .update(schema.participantResultSettings)
+            .set({ visible: scenario.visible })
+            .where(eq(schema.participantResultSettings.id, 1));
+        }
+        logger.reset();
+        invocation += 1;
+        const request = new Request(scenario.url, {
+          headers: { cookie: cookieHeaders[scenario.session ?? "savedOwner"] },
+        });
+        const startedAt = performance.now();
+        const response = await handlers[scenario.handler](request);
+        const elapsedMs = performance.now() - startedAt;
+        const sqlStatements = logger.count();
+        const body = await response.json();
+        assertScenarioResponse(scenario, response, body);
+        assert.ok(sqlStatements > 0, `${scenario.name} must execute SQL`);
+        if (invocation <= WARMUP_SAMPLES) return;
 
-          durations.push(elapsedMs);
-          statementCounts.push(sqlStatements);
-          if (durations.length === MEASURED_SAMPLES) {
-            routeMeasurements.set(scenario.name, {
-              durationMs: [...durations],
-              sqlStatements: [...statementCounts],
-            });
-            emitResult({
-              benchmark: "answer-route-latency-local",
-              scenario: scenario.name,
-              samples: MEASURED_SAMPLES,
-              warmupSamples: WARMUP_SAMPLES,
-              durationMs: {
-                p50: percentile(durations, 50),
-                p95: percentile(durations, 95),
-              },
-              sqlStatements: {
-                mean: mean(statementCounts),
-                p50: percentile(statementCounts, 50),
-                p95: percentile(statementCounts, 95),
-              },
-              timingScope:
-                "warm in-process route handlers over a local file-backed SQLite fixture; excludes HTTP, network, and remote Turso RTT",
-              sqlMetricScope:
-                "count-only Drizzle statements; SQL text and bound values are not emitted",
-            });
-            if (scenario === scenarios.at(-1)) emitFlowResults();
-          }
-        },
-      ).run();
+        durations.push(elapsedMs);
+        statementCounts.push(sqlStatements);
+        if (durations.length === MEASURED_SAMPLES) {
+          routeMeasurements.set(scenario.name, {
+            durationMs: [...durations],
+            sqlStatements: [...statementCounts],
+          });
+          emitResult({
+            benchmark: "answer-route-latency-local",
+            scenario: scenario.name,
+            samples: MEASURED_SAMPLES,
+            warmupSamples: WARMUP_SAMPLES,
+            durationMs: {
+              p50: percentile(durations, 50),
+              p95: percentile(durations, 95),
+            },
+            sqlStatements: {
+              mean: mean(statementCounts),
+              p50: percentile(statementCounts, 50),
+              p95: percentile(statementCounts, 95),
+            },
+            timingScope:
+              "warm in-process route handlers over a local file-backed SQLite fixture; excludes HTTP, network, and remote Turso RTT",
+            sqlMetricScope:
+              "count-only Drizzle statements; SQL text and bound values are not emitted",
+          });
+          if (scenario === scenarios.at(-1)) emitFlowResults();
+        }
+      }).run({
+        time: 0,
+        iterations: WARMUP_SAMPLES + MEASURED_SAMPLES,
+        warmupIterations: 0,
+        warmupTime: 0,
+      });
     });
   }
 });
